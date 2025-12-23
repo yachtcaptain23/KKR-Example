@@ -1,0 +1,156 @@
+module kkr_greens_gpu
+    use cudafor
+    use cublas
+    use cusolver
+    use kkr_constants
+    implicit none
+
+contains
+
+    attributes(global) subroutine structure_constants_kernel(g_matrix, n_basis, energy)
+        ! Simplified structure constant calculation on GPU
+        integer, value :: n_basis
+        real(dp), value :: energy
+        complex(dp), device :: g_matrix(n_basis, n_basis)
+
+        integer :: i, j
+
+        i = (blockIdx%x - 1) * blockDim%x + threadIdx%x
+        j = (blockIdx%y - 1) * blockDim%y + threadIdx%y
+
+        if (i <= n_basis .and. j <= n_basis) then
+            if (i == j) then
+                g_matrix(i, j) = cmplx(0.0_dp, sqrt(2.0_dp * energy), dp)
+            else
+                g_matrix(i, j) = cmplx(0.0_dp, 0.0_dp, dp)
+            end if
+        end if
+    end subroutine structure_constants_kernel
+
+    subroutine calculate_structure_constants_gpu(n_basis, energy, g_matrix_d)
+        integer, intent(in) :: n_basis
+        real(dp), intent(in) :: energy
+        complex(dp), device :: g_matrix_d(n_basis, n_basis)
+
+        type(dim3) :: grid, block
+
+        block = dim3(16, 16, 1)
+        grid = dim3(ceiling(real(n_basis) / 16.0), &
+                   ceiling(real(n_basis) / 16.0), 1)
+
+        call structure_constants_kernel<<<grid, block>>>(g_matrix_d, n_basis, energy)
+    end subroutine calculate_structure_constants_gpu
+
+    attributes(global) subroutine t_matrix_kernel(phase_shifts, lmax, t_matrix, n_basis)
+        ! Calculate t-matrix on GPU from phase shifts
+        real(dp), device :: phase_shifts(0:lmax)
+        integer, value :: lmax, n_basis
+        complex(dp), device :: t_matrix(n_basis, n_basis)
+
+        integer :: idx, l, m
+        complex(dp) :: tl
+
+        idx = (blockIdx%x - 1) * blockDim%x + threadIdx%x
+
+        if (idx <= n_basis) then
+            ! Determine l from idx
+            l = int(sqrt(real(idx - 1, dp)))
+
+            ! t_l = exp(i*delta_l) * sin(delta_l)
+            tl = exp(cmplx(0.0_dp, phase_shifts(l), dp)) * sin(phase_shifts(l))
+
+            ! Diagonal element
+            t_matrix(idx, idx) = tl
+        end if
+    end subroutine t_matrix_kernel
+
+    subroutine calculate_t_matrix_gpu(phase_shifts_d, lmax, n_basis, t_matrix_d)
+        real(dp), device :: phase_shifts_d(0:lmax)
+        integer, intent(in) :: lmax, n_basis
+        complex(dp), device :: t_matrix_d(n_basis, n_basis)
+
+        type(dim3) :: grid, block
+        integer :: istat
+
+        ! Initialize to zero
+        istat = cudaMemset(t_matrix_d, 0, n_basis * n_basis * 16)  ! 16 bytes per complex(dp)
+
+        block = dim3(256, 1, 1)
+        grid = dim3(ceiling(real(n_basis) / 256.0), 1, 1)
+
+        call t_matrix_kernel<<<grid, block>>>(phase_shifts_d, lmax, t_matrix_d, n_basis)
+    end subroutine calculate_t_matrix_gpu
+
+    subroutine solve_kkr_equation_gpu(g_matrix_d, t_matrix_d, n_basis, tau_matrix_d)
+        ! Solve KKR equation using cuBLAS and cuSOLVER: (I - t*G)*tau = t
+        integer, intent(in) :: n_basis
+        complex(dp), device :: g_matrix_d(n_basis, n_basis)
+        complex(dp), device :: t_matrix_d(n_basis, n_basis)
+        complex(dp), device :: tau_matrix_d(n_basis, n_basis)
+
+        complex(dp), device, allocatable :: tG_d(:, :), lhs_d(:, :)
+        complex(dp), device, allocatable :: work_d(:)
+        integer, device, allocatable :: ipiv_d(:)
+        integer, allocatable :: ipiv(:)
+        integer :: lwork, info
+        type(cublasHandle) :: h_cublas
+        type(cusolverDnHandle) :: h_cusolver
+        complex(dp) :: alpha, beta
+        integer :: i, istat
+
+        allocate(tG_d(n_basis, n_basis))
+        allocate(lhs_d(n_basis, n_basis))
+        allocate(ipiv_d(n_basis))
+        allocate(ipiv(n_basis))
+
+        ! Initialize cuBLAS
+        istat = cublasCreate(h_cublas)
+        istat = cusolverDnCreate(h_cusolver)
+
+        ! Compute t*G using cuBLAS
+        alpha = cmplx(1.0_dp, 0.0_dp, dp)
+        beta = cmplx(0.0_dp, 0.0_dp, dp)
+
+        istat = cublasZgemm(h_cublas, CUBLAS_OP_N, CUBLAS_OP_N, &
+                           n_basis, n_basis, n_basis, alpha, &
+                           t_matrix_d, n_basis, g_matrix_d, n_basis, &
+                           beta, tG_d, n_basis)
+
+        ! Compute lhs = I - t*G
+        !$cuf kernel do(2) <<<*,*>>>
+        do i = 1, n_basis
+            do j = 1, n_basis
+                if (i == j) then
+                    lhs_d(i, j) = cmplx(1.0_dp, 0.0_dp, dp) - tG_d(i, j)
+                else
+                    lhs_d(i, j) = -tG_d(i, j)
+                end if
+            end do
+        end do
+
+        ! Copy t_matrix to tau_matrix (RHS)
+        istat = cudaMemcpy(tau_matrix_d, t_matrix_d, n_basis * n_basis * 16)
+
+        ! Solve using cuSOLVER
+        ! First query workspace size
+        istat = cusolverDnZgetrf_bufferSize(h_cusolver, n_basis, n_basis, &
+                                            lhs_d, n_basis, lwork)
+        allocate(work_d(lwork))
+
+        ! LU factorization
+        istat = cusolverDnZgetrf(h_cusolver, n_basis, n_basis, lhs_d, &
+                                n_basis, work_d, ipiv_d, info)
+
+        ! Solve
+        istat = cusolverDnZgetrs(h_cusolver, CUBLAS_OP_N, n_basis, n_basis, &
+                                lhs_d, n_basis, ipiv_d, tau_matrix_d, n_basis, info)
+
+        ! Cleanup
+        istat = cublasDestroy(h_cublas)
+        istat = cusolverDnDestroy(h_cusolver)
+        deallocate(tG_d, lhs_d, ipiv_d, ipiv, work_d)
+
+        write(*, '(A)') 'KKR equation solved on GPU using cuSOLVER'
+    end subroutine solve_kkr_equation_gpu
+
+end module kkr_greens_gpu

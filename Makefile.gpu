@@ -1,0 +1,66 @@
+# Makefile for GPU-accelerated KKR code (CUDA Fortran)
+
+# Compiler
+FC = nvfortran
+# Alternative: pgfortran (for older PGI compilers)
+
+# CUDA Fortran flags
+FFLAGS = -O3 -Minfo=accel -gpu=cc60,cc70,cc80 -Mcuda
+# Adjust gpu=ccXX for your GPU architecture:
+#   cc60: Pascal (GTX 10 series, Tesla P100)
+#   cc70: Volta (Tesla V100)
+#   cc75: Turing (RTX 20 series)
+#   cc80: Ampere (A100, RTX 30 series)
+#   cc86: Ampere (RTX 30 series mobile)
+#   cc89: Ada Lovelace (RTX 40 series)
+#   cc90: Hopper (H100)
+
+# Libraries
+LDFLAGS = -cudalib=cublas,cusolver,cufft
+
+# Object files
+OBJS_CPU = kkr_constants.o kkr_structure.o
+OBJS_GPU = kkr_radial_gpu.o kkr_greens_gpu.o kkr_main_gpu.o
+
+# Target executable
+TARGET = kkr_gpu.x
+
+# Default target
+all: $(TARGET)
+
+# Link
+$(TARGET): $(OBJS_CPU) $(OBJS_GPU)
+	$(FC) $(FFLAGS) -o $(TARGET) $(OBJS_CPU) $(OBJS_GPU) $(LDFLAGS)
+
+# Compile CPU modules (regular Fortran)
+kkr_constants.o: kkr_constants.f90
+	$(FC) $(FFLAGS) -c kkr_constants.f90
+
+kkr_structure.o: kkr_structure.f90 kkr_constants.o
+	$(FC) $(FFLAGS) -c kkr_structure.f90
+
+# Compile GPU modules (CUDA Fortran)
+kkr_radial_gpu.o: kkr_radial_gpu.cuf kkr_constants.o
+	$(FC) $(FFLAGS) -c kkr_radial_gpu.cuf
+
+kkr_greens_gpu.o: kkr_greens_gpu.cuf kkr_constants.o
+	$(FC) $(FFLAGS) -c kkr_greens_gpu.cuf
+
+kkr_main_gpu.o: kkr_main_gpu.cuf kkr_constants.o kkr_structure.o kkr_radial_gpu.o kkr_greens_gpu.o
+	$(FC) $(FFLAGS) -c kkr_main_gpu.cuf
+
+# Clean
+clean:
+	rm -f *.o *.mod $(TARGET)
+
+# Query GPU info
+gpu-info:
+	@echo "Querying GPU information..."
+	@nvfortran -V || echo "nvfortran not found. Install NVIDIA HPC SDK."
+	@nvidia-smi || echo "nvidia-smi not found. CUDA drivers may not be installed."
+
+# Run
+run: $(TARGET)
+	./$(TARGET)
+
+.PHONY: all clean gpu-info run

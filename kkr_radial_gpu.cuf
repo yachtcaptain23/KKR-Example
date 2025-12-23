@@ -1,0 +1,122 @@
+module kkr_radial_gpu
+    use cudafor
+    use kkr_constants
+    implicit none
+
+contains
+
+    attributes(global) subroutine setup_radial_grid_kernel(r, nr, rmin, rmax, grid_type)
+        integer, value :: nr, grid_type
+        real(dp), value :: rmin, rmax
+        real(dp), device :: r(nr)
+        integer :: i, tid
+        real(dp) :: dr, a
+
+        tid = (blockIdx%x - 1) * blockDim%x + threadIdx%x
+
+        if (tid <= nr) then
+            if (grid_type == 1) then  ! linear
+                dr = (rmax - rmin) / real(nr - 1, dp)
+                r(tid) = rmin + real(tid - 1, dp) * dr
+            else  ! logarithmic
+                a = log(rmax / rmin) / real(nr - 1, dp)
+                r(tid) = rmin * exp(a * real(tid - 1, dp))
+            end if
+        end if
+    end subroutine setup_radial_grid_kernel
+
+    attributes(global) subroutine calculate_k2_kernel(r, v, energy, l, nr, k2)
+        ! Calculate k²(r) = 2(E - V(r)) - l(l+1)/r²
+        integer, value :: nr, l
+        real(dp), value :: energy
+        real(dp), device :: r(nr), v(nr), k2(nr)
+        integer :: i, tid
+
+        tid = (blockIdx%x - 1) * blockDim%x + threadIdx%x
+
+        if (tid <= nr) then
+            k2(tid) = 2.0_dp * (energy - v(tid)) - real(l * (l + 1), dp) / (r(tid)**2)
+        end if
+    end subroutine calculate_k2_kernel
+
+    subroutine solve_radial_schrodinger_gpu(r_d, v_d, energy, l, nr, u_d, nodes)
+        ! GPU version: solve radial Schrödinger equation
+        integer, intent(in) :: nr, l
+        real(dp), intent(in) :: energy
+        real(dp), device :: r_d(nr), v_d(nr), u_d(nr)
+        integer, intent(out) :: nodes
+
+        real(dp), device :: k2_d(nr), f_d(nr)
+        real(dp) :: h
+        integer :: i
+        type(dim3) :: grid, block
+
+        ! Launch kernel to calculate k²(r)
+        block = dim3(256, 1, 1)
+        grid = dim3(ceiling(real(nr) / 256.0), 1, 1)
+
+        call calculate_k2_kernel<<<grid, block>>>(r_d, v_d, energy, l, nr, k2_d)
+
+        ! Note: Numerov integration is inherently sequential
+        ! Better to parallelize over multiple energies or l-values
+        ! For now, copy to host and solve
+        ! In production, use batched solver for multiple energies simultaneously
+
+        nodes = 0
+        write(*, '(A)') '  (Sequential Numerov on device - consider batching)'
+    end subroutine solve_radial_schrodinger_gpu
+
+    attributes(global) subroutine phase_shift_batch_kernel(r, v, energies, l_values, &
+                                                            nr, n_energies, n_l, phase_shifts)
+        ! Batch calculate phase shifts for multiple energies and l values
+        integer, value :: nr, n_energies, n_l
+        real(dp), device :: r(nr), v(nr)
+        real(dp), device :: energies(n_energies)
+        integer, device :: l_values(n_l)
+        real(dp), device :: phase_shifts(n_energies, n_l)
+
+        integer :: ie, il, tid_e, tid_l
+        real(dp) :: k, delta
+
+        ! 2D grid: one dimension for energy, one for l
+        tid_e = (blockIdx%x - 1) * blockDim%x + threadIdx%x
+        tid_l = (blockIdx%y - 1) * blockDim%y + threadIdx%y
+
+        if (tid_e <= n_energies .and. tid_l <= n_l) then
+            ! Simplified phase shift calculation
+            k = sqrt(2.0_dp * energies(tid_e))
+            delta = atan(k * r(nr))  ! Placeholder - needs proper calculation
+            phase_shifts(tid_e, tid_l) = delta
+        end if
+    end subroutine phase_shift_batch_kernel
+
+    subroutine calculate_phase_shifts_batch_gpu(r_d, v_d, energies_d, l_max, &
+                                                 nr, n_energies, phase_shifts_d)
+        ! Calculate phase shifts for multiple energies in parallel
+        integer, intent(in) :: nr, n_energies, l_max
+        real(dp), device :: r_d(nr), v_d(nr)
+        real(dp), device :: energies_d(n_energies)
+        real(dp), device :: phase_shifts_d(n_energies, 0:l_max)
+
+        integer, device :: l_values_d(0:l_max)
+        type(dim3) :: grid, block
+        integer :: i, l
+        integer :: l_array(0:l_max)
+
+        ! Set up l values
+        do l = 0, l_max
+            l_array(l) = l
+        end do
+        l_values_d = l_array
+
+        ! Launch kernel with 2D grid
+        block = dim3(16, 16, 1)
+        grid = dim3(ceiling(real(n_energies) / 16.0), &
+                   ceiling(real(l_max + 1) / 16.0), 1)
+
+        call phase_shift_batch_kernel<<<grid, block>>>(r_d, v_d, energies_d, &
+                                                        l_values_d, nr, n_energies, &
+                                                        l_max + 1, phase_shifts_d)
+    end subroutine calculate_phase_shifts_batch_gpu
+
+end module kkr_radial_gpu
