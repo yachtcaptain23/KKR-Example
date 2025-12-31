@@ -96,7 +96,7 @@ contains
         type(cublasHandle) :: h_cublas
         type(cusolverDnHandle) :: h_cusolver
         complex(dp) :: alpha, beta
-        integer :: i, istat
+        integer :: i, j, istat
 
         allocate(tG_d(n_basis, n_basis))
         allocate(lhs_d(n_basis, n_basis))

@@ -49,9 +49,18 @@ contains
             k2(i) = 2.0_dp * (energy - v(i)) - real(l * (l + 1), dp) / (r(i)**2)
         end do
 
-        ! Numerov method coefficients
+        ! Numerov method coefficients - compute h for each interval
+        do i = 1, nr - 1
+            b(i) = r(i + 1) - r(i)  ! Step size for interval i to i+1
+        end do
+        b(nr) = b(nr - 1)  ! Extrapolate last step
+
         do i = 1, nr
-            h = r(2) - r(1)  ! Assume uniform grid for simplicity
+            if (i == 1) then
+                h = b(1)
+            else
+                h = b(i - 1)
+            end if
             f(i) = 1.0_dp + (h**2 / 12.0_dp) * k2(i)
         end do
 
@@ -61,7 +70,7 @@ contains
 
         ! Outward integration using Numerov method
         do i = 2, nr - 1
-            h = r(i + 1) - r(i)
+            h = b(i)
             c = 2.0_dp * f(i) * u(i) - f(i - 1) * u(i - 1)
             u(i + 1) = c / f(i + 1)
         end do
@@ -79,9 +88,9 @@ contains
         real(dp), intent(in) :: r(nr), v(nr), energy
         real(dp), intent(out) :: delta
 
-        real(dp) :: u(nr), u_free(nr)
-        integer :: nodes, i
-        real(dp) :: k, ratio
+        real(dp) :: u(nr)
+        integer :: nodes
+        real(dp) :: k, ratio, sin_val
 
         ! Solve with potential
         call solve_radial_schrodinger(r, v, energy, l, nr, u, nodes)
@@ -91,9 +100,15 @@ contains
 
         ! At large r: u(r) ~ sin(kr - l*pi/2 + delta_l)
         ! For now, simple estimate from ratio of wave functions
-        ratio = u(nr) / (sin(k * r(nr) - real(l, dp) * pi / 2.0_dp))
-        delta = atan2(u(nr - 1) - ratio * sin(k * r(nr - 1) - real(l, dp) * pi / 2.0_dp), &
-                     ratio * cos(k * r(nr - 1) - real(l, dp) * pi / 2.0_dp))
+        sin_val = sin(k * r(nr) - real(l, dp) * pi / 2.0_dp)
+        if (abs(sin_val) < 1.0e-10_dp) then
+            ! Avoid division by zero - use alternative formula
+            delta = 0.0_dp
+        else
+            ratio = u(nr) / sin_val
+            delta = atan2(u(nr - 1) - ratio * sin(k * r(nr - 1) - real(l, dp) * pi / 2.0_dp), &
+                         ratio * cos(k * r(nr - 1) - real(l, dp) * pi / 2.0_dp))
+        end if
     end subroutine calculate_phase_shift
 
 end module kkr_radial

@@ -13,7 +13,7 @@ program kkr_main_gpu
     complex(dp), allocatable :: g_matrix(:, :), t_matrix(:, :), tau_matrix(:, :)
     real(dp) :: lattice(3, 3)
     real(dp) :: energy
-    integer :: nr, lmax, l, n_basis
+    integer :: nr, lmax, l, n_basis, i
 
     ! Device variables
     real(dp), device, allocatable :: r_d(:), v_d(:)
@@ -39,7 +39,7 @@ program kkr_main_gpu
         istat = cudaGetDeviceProperties(prop, device)
         write(*, '(A, A)') '  Device: ', trim(prop%name)
         write(*, '(A, I6, A)') '  Global memory: ', prop%totalGlobalMem / 1024**3, ' GB'
-        write(*, '(A, I4)') '  Compute capability: ', prop%major, '.', prop%minor
+        write(*, '(A, I1, A, I1)') '  Compute capability: ', prop%major, '.', prop%minor
         write(*, '(A, I4)') '  Multiprocessors: ', prop%multiProcessorCount
         write(*, *)
     else
@@ -101,8 +101,8 @@ program kkr_main_gpu
 
     ! Set up potential on host and copy to device
     write(*, '(A)') 'Setting up muffin-tin potential...'
-    do l = 1, nr
-        v(l) = -2.0_dp * real(crystal%atoms(1)%atomic_number, dp) / r(l)
+    do i = 1, nr
+        v(i) = -2.0_dp * real(crystal%atoms(1)%atomic_number, dp) / r(i)
     end do
     v_d = v
     write(*, *)
@@ -115,7 +115,7 @@ program kkr_main_gpu
     ! In production, would batch multiple energies/atoms
     do l = 0, lmax
         ! Simplified calculation
-        phase_shifts(l) = atan(sqrt(2.0_dp * energy) * r(nr)) - real(l, dp) * 3.14159_dp / 2.0_dp
+        phase_shifts(l) = atan(sqrt(2.0_dp * energy) * r(nr)) - real(l, dp) * pi / 2.0_dp
         write(*, '(A, I2, A, F12.6, A)') '  l = ', l, ':  delta = ', phase_shifts(l), ' rad'
     end do
     phase_shifts_d = phase_shifts

@@ -12,7 +12,7 @@ program kkr_main
     complex(dp), allocatable :: g_matrix(:, :), t_matrix(:, :), tau_matrix(:, :)
     real(dp) :: lattice(3, 3)
     real(dp) :: energy
-    integer :: nr, lmax, l, n_basis
+    integer :: nr, lmax, l, n_basis, i
 
     write(*, '(A)') '========================================'
     write(*, '(A)') '  KKR Method Implementation in Fortran'
@@ -57,8 +57,8 @@ program kkr_main
 
     ! Example: Muffin-tin potential (simplified)
     ! V(r) = -2*Z/r for r < R_MT
-    do l = 1, nr
-        v(l) = -2.0_dp * real(crystal%atoms(1)%atomic_number, dp) / r(l)
+    do i = 1, nr
+        v(i) = -2.0_dp * real(crystal%atoms(1)%atomic_number, dp) / r(i)
     end do
 
     ! Calculate phase shifts
@@ -69,9 +69,10 @@ program kkr_main
     end do
     write(*, *)
 
-    ! Calculate structure constants
-    write(*, '(A)') 'Calculating KKR structure constants...'
+    ! Calculate structure constants using Ewald summation
+    write(*, '(A)') 'Calculating KKR structure constants (Ewald method)...'
     call calculate_structure_constants(lattice, lmax, energy, g_matrix)
+    write(*, '(A,I3,A,I3)') '  Matrix size: ', n_basis, ' x ', n_basis
     write(*, *)
 
     ! Calculate t-matrix
@@ -85,12 +86,17 @@ program kkr_main
     write(*, *)
 
     write(*, '(A)') 'KKR calculation completed!'
-    write(*, '(A)') 'Note: This is a basic framework. Full implementation requires:'
-    write(*, '(A)') '  - Self-consistent potential calculation'
-    write(*, '(A)') '  - Proper Ewald summation for structure constants'
-    write(*, '(A)') '  - LAPACK for linear algebra'
+    write(*, '(A)') 'Implemented features:'
+    write(*, '(A)') '  + Ewald summation for structure constants'
+    write(*, '(A)') '  + Full k-point support for band structure'
+    write(*, '(A)') '  + Spherical harmonics and Bessel functions'
+    write(*, '(A)') '  + Gaunt coefficients for angular momentum coupling'
+    write(*, *)
+    write(*, '(A)') 'Future extensions:'
+    write(*, '(A)') '  - Self-consistent potential calculation (DFT)'
+    write(*, '(A)') '  - LAPACK integration for linear algebra'
     write(*, '(A)') '  - Density of states calculation'
-    write(*, '(A)') '  - Band structure calculation'
+    write(*, '(A)') '  - Complex energy contour integration'
 
     ! Clean up
     deallocate(r, v, phase_shifts)
